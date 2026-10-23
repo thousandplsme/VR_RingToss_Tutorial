@@ -23,7 +23,7 @@ using TMPro;
 public static class CourseScenes
 {
     const string Samples = "Assets/Samples/XR Interaction Toolkit/3.3.1/Starter Assets";
-    public const string ReportFolder = "../../Docs/CourseValidation";
+    public static string ReportFolder => CourseValidationRunner.ReportDirectory;
     public static void SetReference(UnityEngine.Object obj, string name, UnityEngine.Object value)
     {
         var so = new SerializedObject(obj);
@@ -105,12 +105,12 @@ public static class CourseScenes
 
     public static void Build()
     {
-        if (EditorApplication.isPlaying) throw new Exception("Stop Play first");
-        AssetDatabase.DesiredWorkerCount = 1;
-        ConfigureAndroid();
-        var names = new[] { "01_Grab_Complete", "02_Throw", "03_Target", "04_Score", "05_RingToss" };
+        CourseValidationRunner.RequireIdleSavedProject();
+        var names = CourseValidationRunner.SceneNames;
         foreach (var name in names)
             if (File.Exists("Assets/Scenes/" + name + ".unity")) throw new Exception("Refusing to overwrite " + name);
+        AssetDatabase.DesiredWorkerCount = 1;
+        ConfigureAndroid();
         var scene = EditorSceneManager.NewScene(NewSceneSetup.DefaultGameObjects, NewSceneMode.Single);
         UnityEngine.Object.DestroyImmediate(GameObject.Find("Main Camera"));
         Primitive(PrimitiveType.Cube, "Floor", null, new Vector3(0, -0.05f, 0), new Vector3(4, 0.1f, 4));
@@ -204,29 +204,44 @@ public static class CourseScenes
     }
 
     public static void Verify()
+        => InspectSavedScenes(null);
+
+    public static void InspectSavedScenes(Action<Scene, string> inspect)
     {
+        CourseValidationRunner.RequireIdleSavedProject();
+        var setup = EditorSceneManager.GetSceneManagerSetup();
+        var timer = System.Diagnostics.Stopwatch.StartNew();
         var records = new List<object>();
-        foreach (var name in new[] { "01_Grab_Complete", "02_Throw", "03_Target", "04_Score", "05_RingToss" })
+        try
         {
-            var scene = EditorSceneManager.OpenScene("Assets/Scenes/" + name + ".unity");
-            var objects = scene.GetRootGameObjects().SelectMany(g => g.GetComponentsInChildren<Transform>(true)).ToArray();
-            var ring = GameObject.Find("Ring");
-            var grab = ring.GetComponent<XRGrabInteractable>();
-            var body = ring.GetComponent<Rigidbody>();
-            int missing = objects.Sum(t => GameObjectUtility.GetMonoBehavioursWithMissingScriptCount(t.gameObject));
-            bool expectedThrow = !name.StartsWith("01");
-            if (missing != 0 || grab.colliders.Count != 16 || grab.throwOnDetach != expectedThrow || grab.forceGravityOnDetach != expectedThrow || body.useGravity || body.isKinematic)
-                throw new Exception("Scene verification failed: " + name);
-            records.Add(new { path = scene.path, saved = !scene.isDirty, missingScripts = missing,
-                roots = scene.GetRootGameObjects().Select(g => g.name).ToArray(),
-                colliders = grab.colliders.Select(c => c.name).ToArray(), body.mass, body.useGravity, body.isKinematic,
-                interpolation = body.interpolation.ToString(), collisionDetection = body.collisionDetectionMode.ToString(),
-                grab.throwOnDetach, grab.forceGravityOnDetach, grab.throwVelocityScale,
-                components = ring.GetComponents<Component>().Select(c => c.GetType().Name).ToArray(),
-                mesh = AssetDatabase.GetAssetPath(ring.GetComponent<MeshFilter>().sharedMesh),
-                material = AssetDatabase.GetAssetPath(ring.GetComponent<MeshRenderer>().sharedMaterial) });
+            foreach (var name in CourseValidationRunner.SceneNames)
+            {
+                var scene = EditorSceneManager.OpenScene("Assets/Scenes/" + name + ".unity");
+                var objects = scene.GetRootGameObjects().SelectMany(g => g.GetComponentsInChildren<Transform>(true)).ToArray();
+                var ring = GameObject.Find("Ring");
+                if (ring == null) throw new Exception("Ring missing: " + name);
+                var grab = ring.GetComponent<XRGrabInteractable>();
+                var body = ring.GetComponent<Rigidbody>();
+                int missing = objects.Sum(t => GameObjectUtility.GetMonoBehavioursWithMissingScriptCount(t.gameObject));
+                bool expectedThrow = !name.StartsWith("01");
+                if (missing != 0 || grab == null || body == null || !grab.enabled || grab.colliders.Count != 16 || grab.colliders.Any(c => c == null) || grab.throwOnDetach != expectedThrow || grab.forceGravityOnDetach != expectedThrow || body.useGravity || body.isKinematic)
+                    throw new Exception("Scene verification failed: " + name);
+                records.Add(new { path = scene.path, saved = !scene.isDirty, missingScripts = missing,
+                    roots = scene.GetRootGameObjects().Select(g => g.name).ToArray(),
+                    colliders = grab.colliders.Select(c => c.name).ToArray(), body.mass, body.useGravity, body.isKinematic,
+                    interpolation = body.interpolation.ToString(), collisionDetection = body.collisionDetectionMode.ToString(),
+                    grab.throwOnDetach, grab.forceGravityOnDetach, grab.throwVelocityScale,
+                    components = ring.GetComponents<Component>().Select(c => c.GetType().Name).ToArray(),
+                    mesh = AssetDatabase.GetAssetPath(ring.GetComponent<MeshFilter>().sharedMesh),
+                    material = AssetDatabase.GetAssetPath(ring.GetComponent<MeshRenderer>().sharedMaterial) });
+                inspect?.Invoke(scene, name);
+            }
+            File.WriteAllText(ReportFolder + "/scenes.json", Newtonsoft.Json.JsonConvert.SerializeObject(new {
+                success = true, utc = DateTime.UtcNow.ToString("o"), project = Application.dataPath,
+                sceneOpenCount = records.Count, seconds = timer.Elapsed.TotalSeconds, scenes = records
+            }, Newtonsoft.Json.Formatting.Indented));
+            Debug.Log("COURSE_SCENES_VERIFIED");
         }
-        File.WriteAllText(ReportFolder + "/scenes.json", Newtonsoft.Json.JsonConvert.SerializeObject(records, Newtonsoft.Json.Formatting.Indented));
-        Debug.Log("COURSE_SCENES_VERIFIED");
+        finally { CourseValidationRunner.RestoreSetup(setup); }
     }
 }

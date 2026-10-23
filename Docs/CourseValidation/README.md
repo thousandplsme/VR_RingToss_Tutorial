@@ -2,6 +2,58 @@
 
 教材本文の正本はNotion。ここは実装・検証証跡と再実行用ファイルです。
 
+## 開発効率の改善（2026-10-23）
+
+以下は開発者向けです。学習者がInspector操作を理解するための教材手順は変更しません。
+
+- 改善前の教材・検証環境をローカルGitコミット `4eec99b` に保存。元からあった追跡済みファイル13件の変更は含めていません。外部へのPushはしていません。
+- `Efficiency/before.json` は改善前のファイルハッシュ。再生成・上書きは禁止です。`--protect-baseline` を付けた今回の改善検証では、元プロジェクト、検証用のランタイムコード・Scene・Prefab・Asset・Package・ProjectSettingsを改善前と照合します。通常の検証では実行開始時から終了時の不変性を照合し、今後承認された実装変更を過去の基準で禁止し続けることはしません。
+- UnityがPlay時に `Mobile_RPAsset.asset` の `k_AssetPreviousVersion` だけを12から13へ更新する現象を確認。検証プロセス終了後、この完全一致する自動更新だけを開始時のバイト列へ戻し、`restoredAutomaticChanges` に記録します。他の差分は復元せず失敗として報告します。
+- 一つの入口で、静的検査、章別参照監査、選択したPlayテスト、Androidビルドを実行できます。初回生成・Import・Package変更はこの入口では実行しません。
+- 実行結果は `Efficiency/runs/<日時-ID>/` へ保存。`inputs.json` に実行開始時のコード・設定・アセットのSHA-256、`result.json` に対象・所要時間・成否を記録します。古い成功JSONと今回の成功を混同しません。生成ログ・APKはGit管理から除外し、必要な証跡だけ選んで保存してください。
+- 章別監査は5章を各1回読み込みます。以前は基礎検査と詳細監査で計10回でした。検査後は開始時のScene構成へ戻します（復帰時の読込は章の検査回数と別）。
+- 03以降のTarget、04以降の有効なRingScore、05だけの復帰処理と表示を必須検査します。初期配置と復帰の距離・高さも照合します。
+- ランタイム4スクリプトとSources、ローカルNotionSnapshot内のコードを比較します。Notionの現在の本文をオンライン確認する検査ではありません。`CourseAudit.cs` の保管版と実装版も照合します。
+- Playテストは `score / physics / return / input / placement / all` を選択できます。検査項目の不一致では残りの検査も続け、初期化不能などの例外は失敗として記録します。疑似入力と実機試験は分けます。
+- 疑似入力試験は保存済みInput Settingsの一時コピーでフォーカスの影響を除き、終了時に元の設定を復帰します。A/Bのバインドと押下状態の検査であり、実HMD追跡を含む端末での一連の操作を合格にするものではありません。
+
+リポジトリ直下で実行します。Python 3.11以降、標準ライブラリだけを使用します。
+
+```powershell
+# Unity不要：教材コード一致、章別部品の存在、配布素材依存
+python -B Docs/tools/verify_project.py check
+
+# 今回の改善前と照合し、元のコード・Scene・Asset等の保全も確認
+python -B Docs/tools/verify_project.py check --protect-baseline
+
+# 検証ツール自体の回帰テスト
+python -B -m unittest discover -s Docs/tools -p test_verify_project.py -v
+
+# Unityを使う場合：作業を保存し、既存Editorを閉じてから実行
+python -B Docs/tools/verify_project.py check --task audit
+python -B Docs/tools/verify_project.py check --task play --suite all
+python -B Docs/tools/verify_project.py check --task play --suite input
+python -B Docs/tools/verify_project.py check --task build
+```
+
+Unity CLIの常駐プロセスも名前が `unity.exe` ですが、Editorとは区別して判定します。別Editorの強制終了はしません。対象版のEditor実行ファイルを既定のHub配下に見つけられない場合は `--editor "絶対パス/Unity.exe"` を指定します。各実行の上限は既定1200秒で `--timeout` で変更可能。時間超過時に停止するのは、このツール自身が起動した検証Editorだけです。
+
+通常のEditorからは `Tools > Ring Toss > Validate Saved Chapters` / `Play Tests > All` も利用可能。未保存・Play中・コンパイル中は開始を拒否します。Playテスト終了で通常のEditorを終了させません。Sceneの生成は初回専用で、既存Sceneの有無を確認してから設定変更へ進みます。
+
+Androidビルドは検証用プロジェクトがAndroidへ切替済みの場合だけ実行し、今回の実行フォルダーへAPKを出力します。既存の配布APKは上書きせず、端末へのインストールも行いません。
+
+### 改善前後の比較
+
+実行別の `result.json.seconds` は静的検査・Editor起動待ちを含む総時間です。監査JSONの `seconds` は章の検査時間です。BuildReportの時間だけを総待ち時間と比較しません。
+
+同一PC・同一変更内容で3〜5回ずつ測り、初回インポートとキャッシュ済みを分けます。記録する項目は総時間、手動操作数、AI再試行数、見逃し件数、実機への手戻り回数です。部員の再現成功率と所要時間は人間が測定します。改善前の時間測定は未実施であり、章読込回数の削減を、そのまま時間短縮率とはしません。
+
+以下の2026-10-22の結果は改善前の証跡です。改善後の結果・未検証範囲は `Efficiency/implementation.json` を参照してください。
+
+2026-10-23の確認結果：静的検査26件、開発者ツールの回帰テスト16件、Playテスト47件、全5章の参照監査に成功。AndroidビルドはSucceeded／エラー0／警告5で、生成APKのハッシュも照合済みです。既存APKは上書きしていません。元のゲームコード・Scene・Prefab・Asset・設定は改善前のハッシュと一致しています。
+
+通常Editorのメニュー操作・中断後の復帰はコード上で保護していますが、手動操作では未確認です。検証用プロジェクトで保存済みSceneからメニューを実行し、終了・中断後もEditorが閉じず、開始Sceneへ戻ることを確認してください。実機、投げ心地、文字の見やすさ、部員の再現試験は引き続き人間の確認待ちです。
+
 ## 対象と保護
 
 - 既存プロジェクト：`VR_RingToss_Tutorial`。変更前の1265ファイルのSHA-256を `original-project-hashes.json` に保存。

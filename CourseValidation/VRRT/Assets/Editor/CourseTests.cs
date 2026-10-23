@@ -10,9 +10,11 @@ using UnityEngine.XR.Interaction.Toolkit;
 using UnityEngine.XR.Interaction.Toolkit.Interactables;
 using UnityEngine.XR.Interaction.Toolkit.Interactors;
 using TMPro;
+using UnityEngine.InputSystem;
+using UnityEngine.InputSystem.Controls;
 
 [InitializeOnLoad]
-public static class CourseTests
+public static partial class CourseTests
 {
     const string Key = "CourseTests.running";
     static readonly List<object> Results = new List<object>();
@@ -27,6 +29,9 @@ public static class CourseTests
     static Transform head;
     static PhysicsScene physics;
     static double deadline;
+    static bool assertionsPassed = true;
+    static string Suite => SessionState.GetString("CourseTests.suite", "all");
+    [Serializable] class SavedSetup { public SceneSetup[] scenes; }
 
     static CourseTests()
     {
@@ -40,6 +45,15 @@ public static class CourseTests
 
     public static void Run()
     {
+        CourseValidationRunner.RequireIdleSavedProject();
+        if (SessionState.GetBool(Key, false)) throw new Exception("A course test is already running");
+        Results.Clear(); Errors.Clear(); stage = 0; deadline = 0; assertionsPassed = true;
+        string suite = CourseValidationRunner.Argument("-courseSuite", "all");
+        if (Array.IndexOf(new[] { "all", "score", "physics", "return", "input", "placement" }, suite) < 0)
+            throw new Exception("Unknown test suite: " + suite);
+        SessionState.SetString("CourseTests.suite", suite);
+        SessionState.SetBool("CourseTests.enteredPlay", false);
+        SessionState.SetString("CourseTests.setup", JsonUtility.ToJson(new SavedSetup { scenes = EditorSceneManager.GetSceneManagerSetup() }));
         AssetDatabase.DesiredWorkerCount = 1;
         EditorSceneManager.OpenScene("Assets/Scenes/05_RingToss.unity");
         SessionState.SetBool(Key, true);
@@ -50,7 +64,7 @@ public static class CourseTests
     static void Assert(string name, bool ok, object detail = null)
     {
         Results.Add(new { name, passed = ok, detail });
-        if (!ok) throw new Exception("COURSE_TEST_FAILED: " + name);
+        if (!ok) assertionsPassed = false;
     }
 
     static T Field<T>(object obj, string name) => (T)obj.GetType().GetField(name, BindingFlags.Instance | BindingFlags.NonPublic).GetValue(obj);
@@ -68,20 +82,38 @@ public static class CourseTests
     {
         if (!SessionState.GetBool(Key, false)) return;
         if (deadline == 0) deadline = EditorApplication.timeSinceStartup + 120;
-        if (EditorApplication.timeSinceStartup > deadline) { Finish("Play test timed out"); return; }
         if (!EditorApplication.isPlaying)
         {
             if (EditorApplication.isPlayingOrWillChangePlaymode) return;
             string result = SessionState.GetString("CourseTests.result", "");
-            if (result.Length == 0) return;
+            if (result.Length == 0)
+            {
+                if (SessionState.GetBool("CourseTests.enteredPlay", false)) Finish("Play stopped before test completion");
+                else if (EditorApplication.timeSinceStartup > deadline) Finish("Play did not start before timeout");
+                return;
+            }
             SessionState.SetBool(Key, false);
-            EditorApplication.Exit(result == "pass" ? 0 : 2);
+            string setup = SessionState.GetString("CourseTests.setup", "");
+            if (setup.Length > 0) CourseValidationRunner.RestoreSetup(JsonUtility.FromJson<SavedSetup>(setup).scenes);
+            if (Application.isBatchMode) EditorApplication.Exit(result == "pass" ? 0 : 2);
             return;
         }
+        if (SessionState.GetString("CourseTests.result", "").Length > 0) return;
+        SessionState.SetBool("CourseTests.enteredPlay", true);
+        if (EditorApplication.timeSinceStartup > deadline) { Finish("Play test timed out"); return; }
         if (Time.frameCount < 8) return;
         try
         {
-            if (stage == 0) { PrepareAndTest(); stage = 1; releasedFrame = Time.frameCount; return; }
+            if (stage == 0)
+            {
+                PrepareAndTest();
+                if (Suite != "all" && Suite != "return")
+                {
+                    Assert("no_runtime_errors", Errors.Count == 0, Errors.ToArray());
+                    Finish(null); return;
+                }
+                stage = 1; releasedFrame = Time.frameCount; return;
+            }
             if (stage == 1 && Time.frameCount > releasedFrame + 2)
             {
                 Assert("return_after_release_grace", controls.TryReturn(false));
@@ -130,6 +162,23 @@ public static class CourseTests
         floor.transform.localScale = new Vector3(4, .1f, 4);
         SceneManager.MoveGameObjectToScene(floor, local);
 
+        Case("score", TestScoring);
+        Case("physics", TestPhysics);
+        Case("placement", TestPlacement);
+        Case("input", TestInput);
+        Case("return", TestReturnGuards);
+    }
+
+    static void Case(string suite, Action test)
+    {
+        if (Suite != "all" && Suite != suite) return;
+        try { test(); }
+        catch (Exception error) { Assert(suite + "_unexpected_exception", false, error.ToString()); }
+    }
+
+    static void TestScoring()
+    {
+
         Pose(new Vector3(0, .125f, 0), Quaternion.identity);
         Settle(.3f);
         Assert("settling_delay", score.Score == 0);
@@ -153,7 +202,11 @@ public static class CourseTests
         ring.angularVelocity = Vector3.up;
         Settle(1);
         Assert("reject_spinning", score.Score == 0);
+        TestScoreBoundaries();
+    }
 
+    static void TestPhysics()
+    {
         score.BeginNewPlayer();
         Pose(new Vector3(0, 1f, 0), Quaternion.identity);
         ring.useGravity = true;
@@ -167,7 +220,10 @@ public static class CourseTests
         for (int i = 0; i < 250; i++) { physics.Simulate(.02f); Settle(.02f); }
         Assert("physical_miss_does_not_score", score.Score == 0, ring.position.ToString());
         Assert("floor_collision", ring.position.y > -.01f, ring.position.y);
+    }
 
+    static void TestReturnGuards()
+    {
         ring.useGravity = false;
         score.BeginNewPlayer();
         Pose(new Vector3(0, .125f, 0), Quaternion.identity);
@@ -181,6 +237,10 @@ public static class CourseTests
         Assert("held_ring_cannot_return", !controls.TryReturn(false) && !controls.TryReturn(true));
         manager.SelectExit((IXRSelectInteractor)hand, (IXRSelectInteractable)grab);
         Assert("release_frame_cannot_return", !controls.TryReturn(false));
+        int released = Field<int>(controls, "lastReleaseFrame");
+        controls.GetType().GetField("lastReleaseFrame", BindingFlags.Instance | BindingFlags.NonPublic).SetValue(controls, Time.frameCount - 1);
+        Assert("next_release_frame_cannot_return", !controls.TryReturn(false));
+        controls.GetType().GetField("lastReleaseFrame", BindingFlags.Instance | BindingFlags.NonPublic).SetValue(controls, released);
         Pose(new Vector3(0, .125f, 0), Quaternion.identity);
         Settle(.51f);
         Assert("unheld_still_ring_scores", score.Score == 1);
@@ -188,12 +248,14 @@ public static class CourseTests
 
     static void Finish(string failure)
     {
+        if (failure == null && !assertionsPassed) failure = "One or more assertions failed; remaining cases were still executed";
         SessionState.SetString("CourseTests.result", failure == null ? "pass" : "fail");
         File.WriteAllText(CourseScenes.ReportFolder + "/play-tests.json", Newtonsoft.Json.JsonConvert.SerializeObject(new {
-            success = failure == null, failure, unity = Application.unityVersion, frames = Time.frameCount,
+            success = failure == null, failure, suite = Suite, utc = DateTime.UtcNow.ToString("o"),
+            project = Application.dataPath, unity = Application.unityVersion, frames = Time.frameCount,
             tests = Results, errors = Errors, scope = "Editor Play + isolated PhysX; Quest tracking, physical buttons and visual readability not verified"
         }, Newtonsoft.Json.Formatting.Indented));
         Debug.Log(failure == null ? "COURSE_PLAY_TESTS_PASSED" : failure);
-        EditorApplication.ExitPlaymode();
+        if (EditorApplication.isPlayingOrWillChangePlaymode) EditorApplication.ExitPlaymode();
     }
 }

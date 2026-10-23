@@ -112,3 +112,8 @@ InitTestScene*.unity*
 
 # Auto-generated cache in Assets folder
 /[Aa]ssets/[Ss]ceneDependencyCache*
+
+# Developer verification output; immutable baselines and documentation remain versioned.
+/Docs/CourseValidation/Efficiency/runs/
+__pycache__/
+*.pyc
