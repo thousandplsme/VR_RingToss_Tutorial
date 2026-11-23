@@ -117,3 +117,6 @@ InitTestScene*.unity*
 /Docs/CourseValidation/Efficiency/runs/
 __pycache__/
 *.pyc
+
+# Codex working attachments
+/.codex-remote-attachments/
